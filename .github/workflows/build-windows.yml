@@ -1,0 +1,73 @@
+name: Auto-Unzip & Build Windows .exe
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Auto-Unzip Source ZIP
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem -Filter "*.zip" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if ($null -eq $zip) { throw "No .zip file found in repository root." }
+          Write-Host "Extracting $($zip.Name)..."
+          Expand-Archive -Path $zip.FullName -DestinationPath "src" -Force
+
+      - name: Download Xray-core & usque (Windows x64)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "dist/bin" | Out-Null
+          $headers = @{ "User-Agent" = "DualDnsRealVPN-Builder" }
+
+          $xrayRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/XTLS/Xray-core/releases/latest" -Headers $headers
+          $xrayAsset = $xrayRelease.assets | Where-Object { $_.name -eq "Xray-windows-64.zip" } | Select-Object -First 1
+          Invoke-WebRequest -Uri $xrayAsset.browser_download_url -OutFile "xray.zip" -Headers $headers
+          Expand-Archive -Path "xray.zip" -DestinationPath "xray_tmp" -Force
+          Copy-Item "xray_tmp/xray.exe" "dist/bin/xray.exe" -Force
+
+          $usqueRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/Diniboy1123/usque/releases/latest" -Headers $headers
+          $usqueAsset = $usqueRelease.assets | Where-Object { $_.name -match "windows.*(amd64|x86_64).*\.zip$" } | Select-Object -First 1
+          Invoke-WebRequest -Uri $usqueAsset.browser_download_url -OutFile "usque.zip" -Headers $headers
+          Expand-Archive -Path "usque.zip" -DestinationPath "usque_tmp" -Force
+          $usqueExe = Get-ChildItem -Path "usque_tmp" -Filter "usque.exe" -Recurse | Select-Object -First 1
+          Copy-Item $usqueExe.FullName "dist/bin/usque.exe" -Force
+
+      - name: Build DualDnsRealVPN.exe
+        shell: pwsh
+        run: |
+          $csproj = Get-ChildItem -Path "src" -Filter "*.csproj" -Recurse | Select-Object -First 1
+          dotnet publish $csproj.FullName -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+            -o publish_out
+          Copy-Item "publish_out/DualDnsRealVPN.exe" "dist/DualDnsRealVPN.exe" -Force
+
+      - name: Package Portable Windows Release
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist/*" -DestinationPath "DualDnsRealVPN-Windows-x64.zip" -Force
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: win-build-${{ github.run_number }}
+          name: DualDNS Real VPN Windows (Build ${{ github.run_number }})
+          files: |
+            DualDnsRealVPN-Windows-x64.zip
+            dist/DualDnsRealVPN.exe
+          generate_release_notes: true
